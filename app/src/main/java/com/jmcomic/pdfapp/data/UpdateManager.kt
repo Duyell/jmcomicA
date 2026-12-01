@@ -79,6 +79,7 @@ object UpdateManager {
         _state.value = UpdateUiState(phase = Phase.Checking)
         scope.launch {
             val result = UpdateChecker.check(currentVersionName())
+            Log.d(TAG, "update check result: $result (local=${currentVersionName()})")
             _state.value = when (result) {
                 is CheckResult.Found ->
                     UpdateUiState(phase = Phase.UpdateAvailable, release = result.release)
