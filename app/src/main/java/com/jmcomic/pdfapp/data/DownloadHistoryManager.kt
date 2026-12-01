@@ -34,6 +34,9 @@ class DownloadHistoryManager(private val filesDir: File) {
             if (json.isBlank()) return emptyList()
             val arr = JSONArray(json)
             (0 until arr.length()).map { i -> parseRecord(arr.getJSONObject(i)) }
+                // 过滤坏记录：历史里可能残留 pdfPath="null" 或文件已被删除的条目，
+                // 否则漫画页会显示 0B 且无法打开的幽灵章节。
+                .filter { it.pdfPath != "null" && File(it.pdfPath).exists() }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load history", e)
             emptyList()

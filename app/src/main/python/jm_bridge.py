@@ -26,6 +26,38 @@ _curl_cffi.__path__ = []
 _curl_cffi_requests = _types.ModuleType("curl_cffi.requests")
 class _DummyAsyncSession: pass
 _curl_cffi_requests.AsyncSession = _DummyAsyncSession
+
+
+class _RequestsCompatSession:
+    """curl_cffi.requests.Session 的降级替身：去掉 impersonate 等
+    curl_cffi 专有参数后委托给真实 requests.Session。
+
+    背景：jmcomic 2.7.12 的 JmModuleConfig.get_html_url() 域名探测
+    默认走 curl_cffi_session（带 impersonate 参数），Android 上
+    curl_cffi 被 mock，此前探测直接失败退回内置域名。此替身让
+    探测真正可用（走 requests），提升域名轮换时的容错。
+    """
+
+    def __init__(self, **kwargs):
+        import requests as _requests
+        kwargs.pop('impersonate', None)
+        kwargs.pop('default_headers', None)
+        headers = kwargs.pop('headers', None)
+        self._s = _requests.Session()
+        if headers:
+            self._s.headers.update(headers)
+        for k, v in kwargs.items():
+            if v is not None:
+                setattr(self._s, k, v)
+
+    def get(self, *a, **kw):
+        return self._s.get(*a, **kw)
+
+    def post(self, *a, **kw):
+        return self._s.post(*a, **kw)
+
+
+_curl_cffi_requests.Session = _RequestsCompatSession
 _curl_cffi.requests = _curl_cffi_requests
 sys.modules["curl_cffi"] = _curl_cffi
 sys.modules["curl_cffi.requests"] = _curl_cffi_requests
@@ -43,7 +75,12 @@ class _JmAsyncModuleLoader(_abc.Loader):
         mod = _types.ModuleType(spec.name)
         # Provide the class that __init__.py expects
         if spec.name == "jmcomic.jm_async_client":
+            # 2.7.12 的 __init__.py 需要这三个名字
+            class _MockAbstractAsyncJmClient: pass
+            class _MockAsyncJmHtmlClient: pass
             class _MockAsyncJmApiClient: pass
+            mod.AbstractAsyncJmClient = _MockAbstractAsyncJmClient
+            mod.AsyncJmHtmlClient = _MockAsyncJmHtmlClient
             mod.AsyncJmApiClient = _MockAsyncJmApiClient
         if spec.name == "jmcomic.jm_async_downloader":
             class _MockJmAsyncDownloader: pass
@@ -308,16 +345,19 @@ def _build_proxy_config(proxy_url: str = "") -> str:
 
 def _build_option_text(output_dir: str, proxy_yaml: str,
                        domain_list: list = None) -> str:
-    """Build the jmcomic option YAML string."""
-    odir = output_dir.replace('\\', '/')
-    domain_yaml = ''
-    if domain_list:
-        lines = "\n".join("    - {}".format(d) for d in domain_list)
-        domain_yaml = "\n  domain:\n{}".format(lines)
+    """Build the jmcomic option YAML string.
 
+    注意：不再注入 `client.domain`（domain_list 参数保留仅为兼容旧调用）。
+    jmcomic 2.7.12 起，API client 构造时会向配置的域名请求 /setting 校验
+    （获取最新 APP_VERSION/图床），若把网页域名（如永久跳转解析出的
+    comic18j-*.com）配进去会得到空响应并重试耗尽抛
+    RequestRetryAllFailException。2.7.12 自带字节云 newsvr + /setting
+    的域名自动更新机制，无需桥接层手动探测注入。
+    """
+    odir = output_dir.replace('\\', '/')
     return """
 client:
-  impl: api{domain_yaml}
+  impl: api
   postman:
     type: requests
     meta_data:
@@ -329,7 +369,7 @@ dir_rule:
 
 plugins:
   after_album: []
-""".format(output_dir=odir, proxy_yaml=proxy_yaml, domain_yaml=domain_yaml)
+""".format(output_dir=odir, proxy_yaml=proxy_yaml)
 
 
 def _discover_domains_with_proxy(proxy: str) -> list:
@@ -850,7 +890,17 @@ def _sanitize_filename(name: str) -> str:
     """Remove characters that are invalid in filenames."""
     name = name.strip()
     name = re.sub(r'[\\/:*?"<>|]', '', name)
-    return name[:100] if name else "unknown"
+    if not name:
+        return "unknown"
+    # 文件系统单文件名上限是 255 字节（不是字符）。中文等 CJK 每字占
+    # 3 字节，按字符截断会超限导致 Errno 36 (File name too long)。
+    # 这里按 UTF-8 字节截到 160 字节，给 "[JM{id}] NNN_" 前缀与 ".pdf"
+    # 后缀留足余量。
+    b = name.encode('utf-8')
+    if len(b) > 160:
+        b = b[:160]
+        name = b.decode('utf-8', errors='ignore').rstrip()
+    return name
 
 
 def _cleanup_dir(dir_path: str):
@@ -942,8 +992,10 @@ def _get_jm_client(option):
     try:
         from jmcomic.jm_config import JmModuleConfig
         # JmModuleConfig.CLASS_CLIENT maps impl name → class
+        # (2.7.12 起改名为 REGISTRY_CLIENT，两个都试)
         impl = getattr(option, '_client_impl', None) or 'api'
-        cls_map = getattr(JmModuleConfig, 'CLASS_CLIENT', {})
+        cls_map = getattr(JmModuleConfig, 'CLASS_CLIENT', None) \
+            or getattr(JmModuleConfig, 'REGISTRY_CLIENT', {})
         client_cls = cls_map.get(impl)
         if client_cls is not None:
             postman = getattr(option, '_postman', None)
@@ -1099,11 +1151,13 @@ def get_album_info(album_id: str, proxy_url: str = "", covers_dir: str = "") -> 
         from jmcomic.jm_client_interface import JmImageResp
     except Exception as _import_err:
         import traceback as _tb
+        _full_tb = _tb.format_exc()
+        print("JM_IMPORT_FAIL: " + _full_tb, file=sys.stderr)
         return json.dumps({
             "success": False,
             "error": "import failed: {}".format(_import_err),
             "user_message": "模块加载失败",
-            "traceback": _tb.format_exc(),
+            "traceback": _full_tb,
         })
 
     # Build option (no output_dir needed — we're not downloading)
@@ -1111,8 +1165,7 @@ def get_album_info(album_id: str, proxy_url: str = "", covers_dir: str = "") -> 
     tmp_dir = tempfile.mkdtemp(prefix='jm_meta_')
     try:
         proxy, proxy_yaml = _build_proxy_config(proxy_url)
-        domain_list = _discover_domains_with_proxy(proxy)
-        option_text = _build_option_text(tmp_dir, proxy_yaml, domain_list)
+        option_text = _build_option_text(tmp_dir, proxy_yaml)
         option = jmcomic.create_option_by_str(option_text)
 
         client = _get_jm_client(option)
@@ -1151,11 +1204,9 @@ def _download_album_images(album_id, output_dir, proxy_url):
     Returns (album, download_base).
     """
     proxy, proxy_yaml = _build_proxy_config(proxy_url)
-    domain_list = _discover_domains_with_proxy(proxy)
-    option_text = _build_option_text(output_dir, proxy_yaml, domain_list)
+    option_text = _build_option_text(output_dir, proxy_yaml)
 
-    print("JM_BRIDGE_CONFIG: proxy={!r} domains={}".format(
-        proxy, domain_list), file=sys.stderr)
+    print("JM_BRIDGE_CONFIG: proxy={!r}".format(proxy), file=sys.stderr)
 
     import jmcomic
     from jmcomic.jm_client_interface import JmImageResp
@@ -1241,11 +1292,9 @@ def _download_selected_photos(album_id, selected_set, output_dir, proxy_url):
     Returns (album, download_base, total_downloaded).
     """
     proxy, proxy_yaml = _build_proxy_config(proxy_url)
-    domain_list = _discover_domains_with_proxy(proxy)
-    option_text = _build_option_text(output_dir, proxy_yaml, domain_list)
+    option_text = _build_option_text(output_dir, proxy_yaml)
 
-    print("JM_BRIDGE_CONFIG: proxy={!r} domains={}".format(
-        proxy, domain_list), file=sys.stderr)
+    print("JM_BRIDGE_CONFIG: proxy={!r}".format(proxy), file=sys.stderr)
 
     import jmcomic
     from jmcomic.jm_client_interface import JmImageResp

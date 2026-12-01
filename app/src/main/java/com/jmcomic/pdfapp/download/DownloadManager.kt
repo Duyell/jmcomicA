@@ -144,18 +144,22 @@ object DownloadManager {
                 val pdfsArr = json.optJSONArray("pdfs") ?: JSONArray()
                 val results = (0 until pdfsArr.length()).map { i ->
                     val obj = pdfsArr.getJSONObject(i)
+                    // 注意：optString 遇到 JSON null 会返回字符串 "null"（org.json 的
+                    // 行为），必须显式过滤，否则失败章节会被当成成功路径写进历史。
+                    val rawPath = obj.optString("pdf_path", "")
                     ChapterDownloadResult(
                         chapterIndex = obj.getInt("chapter_index"),
                         chapterTitle = obj.optString("chapter_title", ""),
-                        pdfPath = obj.optString("pdf_path", "").ifBlank { null },
+                        pdfPath = rawPath.takeIf { it.isNotBlank() && it != "null" },
                         error = obj.optString("error", "").ifBlank { null },
                     )
                 }
 
-                // Save records for successful downloads
+                // Save records for successful downloads（文件必须真实存在，
+                // 防止坏路径产生 0B 假记录）
                 val now = System.currentTimeMillis()
                 for (r in results) {
-                    if (r.pdfPath != null) {
+                    if (r.pdfPath != null && File(r.pdfPath).exists()) {
                         historyManager.add(DownloadRecord(
                             albumId = task.albumId,
                             albumTitle = task.title,
