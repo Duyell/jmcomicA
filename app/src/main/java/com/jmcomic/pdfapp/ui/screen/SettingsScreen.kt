@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +49,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jmcomic.pdfapp.data.BackgroundConfig
+import com.jmcomic.pdfapp.data.UpdateManager
 import com.jmcomic.pdfapp.ui.theme.LocalComponentAlpha
 import com.jmcomic.pdfapp.viewmodel.formatBytes
 import kotlinx.coroutines.Dispatchers
@@ -403,6 +406,75 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // ── 检查更新卡片 ──
+        val updateState by UpdateManager.state.collectAsStateWithLifecycle()
+        val updateStatusText = when (updateState.phase) {
+            UpdateManager.Phase.Checking -> "检查中..."
+            UpdateManager.Phase.UpToDate -> "已是最新版本"
+            UpdateManager.Phase.UpdateAvailable -> "发现新版本 v${updateState.release?.version ?: ""}"
+            UpdateManager.Phase.Downloading -> "下载更新中..."
+            UpdateManager.Phase.Error -> "检查失败，点此重试"
+            UpdateManager.Phase.Idle -> updateState.release?.let {
+                "发现新版本 v${it.version}"
+            } ?: "当前版本 $versionName"
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .shadow(
+                    elevation = 5.dp,
+                    shape = cardShape,
+                    spotColor = Color.Black.copy(alpha = 0.07f),
+                    ambientColor = Color.Black.copy(alpha = 0.07f),
+                )
+                .clip(cardShape)
+                .background(scheme.surface.copy(alpha = LocalComponentAlpha.current))
+                .border(1.dp, scheme.outlineVariant.copy(alpha = 0.55f), cardShape)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { UpdateManager.reopenPrompt() }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = if (updateState.phase == UpdateManager.Phase.UpdateAvailable) {
+                        scheme.primary
+                    } else {
+                        scheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "检查更新",
+                        color = scheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        updateStatusText,
+                        color = if (updateState.phase == UpdateManager.Phase.UpdateAvailable) {
+                            scheme.primary
+                        } else {
+                            scheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 

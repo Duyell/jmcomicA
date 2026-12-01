@@ -41,10 +41,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jmcomic.pdfapp.data.BackgroundConfig
 import com.jmcomic.pdfapp.data.BackgroundPrefs
 import com.jmcomic.pdfapp.data.ThemePrefs
+import com.jmcomic.pdfapp.data.UpdateManager
+import com.jmcomic.pdfapp.ui.UpdateAvailableDialog
+import com.jmcomic.pdfapp.ui.UpdateErrorDialog
+import com.jmcomic.pdfapp.ui.DownloadingDialog
 import com.jmcomic.pdfapp.ui.components.BackgroundLayer
 import com.jmcomic.pdfapp.ui.screen.ComicsScreen
 import com.jmcomic.pdfapp.ui.screen.HomeScreen
@@ -68,6 +73,10 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             Log.e(TAG, "enableEdgeToEdge failed", e)
         }
+
+        // 启动静默检查更新（24h 节流，后台执行，失败静默）
+        UpdateManager.init(this)
+        UpdateManager.silentCheck()
 
         setContent {
             var themeMode by remember { mutableStateOf(ThemePrefs.load(this)) }
@@ -209,6 +218,31 @@ private fun MainShell(
                 }
             }
         ) { innerPadding ->
+            // ── 更新弹窗宿主（任意 tab 均可见）──
+            val updateState by UpdateManager.state.collectAsStateWithLifecycle()
+            when (updateState.phase) {
+                UpdateManager.Phase.UpdateAvailable -> updateState.release?.let { release ->
+                    UpdateAvailableDialog(
+                        release = release,
+                        hint = updateState.message,
+                        onDownload = { UpdateManager.downloadAndInstall() },
+                        onDismiss = { UpdateManager.dismissPrompt() },
+                    )
+                }
+                UpdateManager.Phase.Downloading -> DownloadingDialog(
+                    downloaded = updateState.downloadedBytes,
+                    total = updateState.totalBytes,
+                    onCancel = { UpdateManager.cancelDownload() },
+                )
+                UpdateManager.Phase.Error -> if (updateState.message.isNotBlank()) {
+                    UpdateErrorDialog(
+                        message = updateState.message,
+                        onDismiss = { UpdateManager.acknowledgeError() },
+                    )
+                }
+                else -> {}
+            }
+
             // 顶部应用状态栏 inset（edge-to-edge 下内容不再顶到屏幕最上沿）
             Box(
                 modifier = Modifier.padding(
