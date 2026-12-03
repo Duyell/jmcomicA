@@ -1197,6 +1197,52 @@ def get_album_info(album_id: str, proxy_url: str = "", covers_dir: str = "") -> 
         _cleanup_dir(tmp_dir)
 
 
+_IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.bmp')
+
+
+def _count_images_under(download_base: str) -> int:
+    """统计下载目录下所有图片文件数量。"""
+    n = 0
+    for _root, _dirs, files in os.walk(download_base):
+        for f in files:
+            if os.path.splitext(f)[1].lower() in _IMAGE_EXTS:
+                n += 1
+    return n
+
+
+def _retry_until_new_images(download_fn, download_base, output_dir,
+                            what, max_attempts=6, wait_seconds=3.0):
+    """
+    纯重试：连续调用库自身下载逻辑，直到本次调用真正新增了图片文件。
+
+    背景：网站 API 节点间歇性返回「200 + 空图片列表」，jmcomic 库把
+    该响应视为成功，下载器拿到 0 张图直接结束、不报错。本函数不做
+    任何域名干预、不改库内部状态、不动代理配置——只是把「下载一次」
+    变成「最多重试 6 次」，完全等价于用户手动多点几次下载按钮。
+
+    判定：本次调用后目录内图片总数 > 调用前，即视为本次成功
+    （覆盖全新下载与断点续传两种场景；多章节累计计数互不影响）。
+    """
+    import time as _time
+    for attempt in range(1, max_attempts + 1):
+        before = _count_images_under(download_base)
+        download_fn()
+        after = _count_images_under(download_base)
+        if after > before:
+            return True
+        if attempt < max_attempts:
+            _msg = ("JM_RETRY: {} 第{}次尝试新增0图 (before={} after={})，"
+                    "{}秒后纯重试".format(what, attempt, before, after,
+                                          wait_seconds))
+            print(_msg, file=sys.stderr)
+            _debug_log(output_dir, _msg)
+            _time.sleep(wait_seconds)
+    _msg = "JM_RETRY: {} 重试{}次后仍无新增图片".format(what, max_attempts)
+    print(_msg, file=sys.stderr)
+    _debug_log(output_dir, _msg)
+    return False
+
+
 def _download_album_images(album_id, output_dir, proxy_url):
     """
     Download + unscramble ALL images for an album.
@@ -1226,18 +1272,26 @@ def _download_album_images(album_id, output_dir, proxy_url):
     try:
         option = jmcomic.create_option_by_str(option_text)
         album_id = str(album_id).strip()
+        download_base = os.path.join(output_dir, "downloads")
 
         # "下载图片中" is more accurate — download_album does both
         # API fetch + image download in one call.
         _write_progress(output_dir, "downloading", 0, 0, "下载图片中...")
 
-        album, downloader = jmcomic.download_album(album_id, option)
-        downloader.raise_if_has_exception()
+        # 纯重试：0 图（节点空数据窗口）时重复调用库自身逻辑
+        album = downloader = None
+
+        def _dl():
+            nonlocal album, downloader
+            album, downloader = jmcomic.download_album(album_id, option)
+            downloader.raise_if_has_exception()
+
+        _retry_until_new_images(_dl, download_base, output_dir,
+                                "本子 {}".format(album_id))
 
         _write_progress(output_dir, "unscramble", 0, len(_image_meta), "解扰图片...")
         _unscramble_via_android(_image_meta, output_dir)
 
-        download_base = os.path.join(output_dir, "downloads")
         # 断点续传预清理（与选择性下载路径一致）
         _remove_incomplete_webp(download_base)
         return album, download_base
@@ -1341,8 +1395,13 @@ def _download_selected_photos(album_id, selected_set, output_dir, proxy_url):
                             "下载 {}/{}: {}".format(idx + 1, total_to_dl, title))
             try:
                 # option.download_photo() takes a photo_id string, not a
-                # photo object (jmcomic 2.7.2: jm_option.py:596).
-                option.download_photo(photo.id)
+                # photo object (jmcomic 2.7.2: jm_option.py:596)。
+                # 纯重试：节点空数据窗口（0 图）时重复调用库自身逻辑。
+                _retry_until_new_images(
+                    lambda: option.download_photo(photo.id),
+                    download_base, output_dir,
+                    "章节 {} {}".format(photo_idx,
+                                        getattr(photo, 'id', '?')))
             except Exception as e:
                 _debug_log(output_dir,
                            "download_photo_fail: chapter={} id={} title={!r} err={}".format(
