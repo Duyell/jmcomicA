@@ -527,7 +527,6 @@ def download_album_as_pdf(album_id: str, output_dir: str,
     try:
         import jmcomic
         from jmcomic.jm_client_interface import JmImageResp
-        _install_jmcomic_api_guard()
     except Exception as _import_err:
         # Dump FULL details so we can see the real error in logcat
         import traceback as _tb
@@ -963,98 +962,6 @@ def get_pdf_path(album_id: str, output_dir: str,
 #  v1.2: Chapter-aware functions
 # ---------------------------------------------------------------------------
 
-_jm_api_guard_installed = False
-
-def _install_jmcomic_api_guard():
-    """
-    安装「空结果域名守卫」补丁（2026-12-03 网站侧故障修复）。
-
-    背景：API 域名自动更新后，域名列表首位（如 www.cdnutc.club）可能
-    是「病态节点」——HTTP 200 但 /chapter 返回 images: []（空图片列表）。
-    jmcomic 2.7.12 的域名降级只认异常（非200/超时等），200+空数据不会
-    触发轮换，导致 app 每次都打到病态节点、下载 0 张图。
-
-    方案：monkey-patch JmApiClient.get_photo_detail / get_album_detail，
-    返回结果为 0 图片/0 章节时，把当前节点挪到域名列表末尾并重试，
-    直到拿到非空结果或所有域名轮完。类级别补丁对桥接层、下载器内部
-    创建的 client 都生效；域名列表是模块级共享对象，降级对全进程有效。
-    """
-    global _jm_api_guard_installed
-    if _jm_api_guard_installed:
-        return
-    _jm_api_guard_installed = True
-
-    try:
-        from jmcomic.jm_client_impl import JmApiClient
-
-        _orig_get_photo_detail = JmApiClient.get_photo_detail
-        _orig_get_album_detail = JmApiClient.get_album_detail
-
-        def _guard_current_domain(client):
-            """返回当前请求实际会选用的域名（与库内 _pick_domain 一致）。"""
-            dl = getattr(client, 'domain_list', None)
-            if not dl:
-                return None
-            try:
-                return client._pick_domain(dl)
-            except Exception:
-                return dl[0]
-
-        def _guard_demote_domain(client, domain):
-            """把病态域名挪到列表末尾（域名列表是共享对象，全进程生效）。"""
-            try:
-                from jmcomic.jm_config import JmModuleConfig
-                lists = [
-                    getattr(client, 'domain_list', None),
-                    getattr(JmModuleConfig, 'DOMAIN_API_UPDATED_LIST', None),
-                    getattr(JmModuleConfig, 'DOMAIN_API_LIST', None),
-                ]
-                seen = set()
-                for lst in lists:
-                    if (isinstance(lst, list) and domain in lst
-                            and lst[0] != domain and id(lst) not in seen):
-                        seen.add(id(lst))
-                        lst.remove(domain)
-                        lst.append(domain)
-            except Exception:
-                pass
-
-        def _checked_get_photo_detail(self, photo_id, fetch_album=True,
-                                      fetch_scramble_id=True, _attempt=0):
-            detail = _orig_get_photo_detail(self, photo_id, fetch_album,
-                                            fetch_scramble_id)
-            if _attempt >= 8 or len(detail) > 0:
-                return detail
-            domain = _guard_current_domain(self)
-            if domain is None:
-                return detail
-            print("JM_API_GUARD: photo {} 空图片 via {} -> 换域名重试({})".format(
-                photo_id, domain, _attempt + 1), file=sys.stderr)
-            _guard_demote_domain(self, domain)
-            return _checked_get_photo_detail(self, photo_id, fetch_album,
-                                             fetch_scramble_id, _attempt + 1)
-
-        def _checked_get_album_detail(self, album_id, allow_redirect=True,
-                                      _attempt=0):
-            album = _orig_get_album_detail(self, album_id, allow_redirect)
-            if _attempt >= 8 or len(album) > 0:
-                return album
-            domain = _guard_current_domain(self)
-            if domain is None:
-                return album
-            print("JM_API_GUARD: album {} 空章节 via {} -> 换域名重试({})".format(
-                album_id, domain, _attempt + 1), file=sys.stderr)
-            _guard_demote_domain(self, domain)
-            return _checked_get_album_detail(self, album_id, allow_redirect,
-                                             _attempt + 1)
-
-        JmApiClient.get_photo_detail = _checked_get_photo_detail
-        JmApiClient.get_album_detail = _checked_get_album_detail
-        print("JM_API_GUARD: installed", file=sys.stderr)
-    except Exception as e:
-        print("JM_API_GUARD: install failed: {}".format(repr(e)), file=sys.stderr)
-
-
 def _get_jm_client(option):
     """
     Try multiple strategies to extract an API client from a JmOption.
@@ -1242,7 +1149,6 @@ def get_album_info(album_id: str, proxy_url: str = "", covers_dir: str = "") -> 
     try:
         import jmcomic
         from jmcomic.jm_client_interface import JmImageResp
-        _install_jmcomic_api_guard()
     except Exception as _import_err:
         import traceback as _tb
         _full_tb = _tb.format_exc()
@@ -1304,7 +1210,6 @@ def _download_album_images(album_id, output_dir, proxy_url):
 
     import jmcomic
     from jmcomic.jm_client_interface import JmImageResp
-    _install_jmcomic_api_guard()
 
     _image_meta = {}
     _orig_transfer_to = JmImageResp.transfer_to
@@ -1393,7 +1298,6 @@ def _download_selected_photos(album_id, selected_set, output_dir, proxy_url):
 
     import jmcomic
     from jmcomic.jm_client_interface import JmImageResp
-    _install_jmcomic_api_guard()
 
     option = jmcomic.create_option_by_str(option_text)
     client = _get_jm_client(option)
