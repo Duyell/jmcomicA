@@ -1211,7 +1211,8 @@ def _count_images_under(download_base: str) -> int:
 
 
 def _retry_until_new_images(download_fn, download_base, output_dir,
-                            what, max_attempts=6, wait_seconds=3.0):
+                            what, max_attempts=6, wait_seconds=3.0,
+                            on_retry=None):
     """
     纯重试：连续调用库自身下载逻辑，直到本次调用真正新增了图片文件。
 
@@ -1222,6 +1223,10 @@ def _retry_until_new_images(download_fn, download_base, output_dir,
 
     判定：本次调用后目录内图片总数 > 调用前，即视为本次成功
     （覆盖全新下载与断点续传两种场景；多章节累计计数互不影响）。
+
+    on_retry: 可选回调 on_retry(user_msg)，用于把重试进度显示到 UI
+    （如「自动重试 2/5」），重试耗尽时也会收到提示用户手动重试的
+    消息。避免用户误以为卡住/失败。
     """
     import time as _time
     for attempt in range(1, max_attempts + 1):
@@ -1236,10 +1241,21 @@ def _retry_until_new_images(download_fn, download_base, output_dir,
                                           wait_seconds))
             print(_msg, file=sys.stderr)
             _debug_log(output_dir, _msg)
+            if on_retry is not None:
+                try:
+                    on_retry("站点数据异常，自动重试 {}/{}".format(
+                        attempt, max_attempts - 1))
+                except Exception:
+                    pass
             _time.sleep(wait_seconds)
     _msg = "JM_RETRY: {} 重试{}次后仍无新增图片".format(what, max_attempts)
     print(_msg, file=sys.stderr)
     _debug_log(output_dir, _msg)
+    if on_retry is not None:
+        try:
+            on_retry("服务器持续返回空数据，请稍后手动重试")
+        except Exception:
+            pass
     return False
 
 
@@ -1286,8 +1302,10 @@ def _download_album_images(album_id, output_dir, proxy_url):
             album, downloader = jmcomic.download_album(album_id, option)
             downloader.raise_if_has_exception()
 
-        _retry_until_new_images(_dl, download_base, output_dir,
-                                "本子 {}".format(album_id))
+        _retry_until_new_images(
+            _dl, download_base, output_dir, "本子 {}".format(album_id),
+            on_retry=lambda msg: _write_progress(
+                output_dir, "downloading", 0, 0, "下载图片中（{}）".format(msg)))
 
         _write_progress(output_dir, "unscramble", 0, len(_image_meta), "解扰图片...")
         _unscramble_via_android(_image_meta, output_dir)
@@ -1397,11 +1415,18 @@ def _download_selected_photos(album_id, selected_set, output_dir, proxy_url):
                 # option.download_photo() takes a photo_id string, not a
                 # photo object (jmcomic 2.7.2: jm_option.py:596)。
                 # 纯重试：节点空数据窗口（0 图）时重复调用库自身逻辑。
+                # on_retry 把重试次数显示到进度 UI，避免用户误以为卡住。
+                def _on_retry(msg):
+                    _write_progress(output_dir, "downloading",
+                                    idx + 1, total_to_dl,
+                                    "{}（{}）".format(title, msg))
+
                 _retry_until_new_images(
                     lambda: option.download_photo(photo.id),
                     download_base, output_dir,
                     "章节 {} {}".format(photo_idx,
-                                        getattr(photo, 'id', '?')))
+                                        getattr(photo, 'id', '?')),
+                    on_retry=_on_retry)
             except Exception as e:
                 _debug_log(output_dir,
                            "download_photo_fail: chapter={} id={} title={!r} err={}".format(
@@ -1500,7 +1525,7 @@ def download_selected_chapters(album_id: str, selected_indices_json: str,
                     "chapter_index": i,
                     "chapter_title": chapter_title,
                     "pdf_path": None,
-                    "error": "无图片",
+                    "error": "无图片（站点数据异常，请稍后重试）",
                 })
                 continue
 
