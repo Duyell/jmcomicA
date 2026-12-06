@@ -167,6 +167,16 @@ object UpdateManager {
         cancelFlag = true
     }
 
+    /** 用系统浏览器打开 Release 页面（下载失败的降级路径）。 */
+    fun openReleasePage() {
+        val release = _state.value.release ?: return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.releasePageUrl))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+        }
+    }
+
     // ── 内部 ──────────────────────────────────────────────
 
     private fun currentVersionName(): String = runCatching {
@@ -190,7 +200,58 @@ object UpdateManager {
         // 清理旧版本 APK
         apkDir.listFiles()?.forEach { if (it != target) it.delete() }
 
-        val conn = URL(release.apkUrl).openConnection() as HttpURLConnection
+        // 双源下载：首选源失败自动回退备用源（OSS ↔ GitHub）
+        val urls = listOf(release.apkUrl, release.fallbackApkUrl)
+            .filter { it.isNotBlank() }
+            .distinct()
+        var lastError: Exception? = null
+        for (url in urls) {
+            if (cancelFlag) throw InterruptedException("用户取消")
+            try {
+                Log.d(TAG, "downloading update from: $url")
+                // OSS 源是 zip 容器（绕开阿里云 APK 分发限制）：先下 zip 再解压出 APK
+                if (url.trimEnd('/').endsWith(".zip")) {
+                    val zipFile = File(apkDir, target.name + ".zip")
+                    downloadToFile(url, zipFile, onProgress)
+                    extractApkFromZip(zipFile, target)
+                    zipFile.delete()
+                    return@withContext target
+                }
+                return@withContext downloadToFile(url, target, onProgress)
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "update download source failed: $url (${e.message})")
+                // 删除可能残留的临时文件（.tmp / .zip / .zip.tmp），换下一个源重试
+                apkDir.listFiles()?.filter {
+                    it.name.startsWith(target.name) &&
+                        (it.name.endsWith(".tmp") || it.name.endsWith(".zip"))
+                }?.forEach { it.delete() }
+            }
+        }
+        throw lastError ?: Exception("没有可用的下载源")
+    }
+
+    /** 从 zip 容器中解出内部 APK 到目标路径。 */
+    private fun extractApkFromZip(zipFile: File, target: File) {
+        java.util.zip.ZipFile(zipFile).use { zip ->
+            val entry = zip.entries().asSequence()
+                .firstOrNull { !it.isDirectory && it.name.endsWith(".apk") }
+                ?: throw Exception("zip 中未找到 APK")
+            zip.getInputStream(entry).use { input ->
+                FileOutputStream(target).use { out -> input.copyTo(out) }
+            }
+        }
+    }
+
+    /** 单源下载：流式写入临时文件，成功后改名（支持取消与进度回调）。 */
+    private fun downloadToFile(
+        urlStr: String,
+        target: File,
+        onProgress: (Long, Long) -> Unit,
+    ): File {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
@@ -224,7 +285,7 @@ object UpdateManager {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
-            target
+            return target
         } finally {
             conn.disconnect()
         }

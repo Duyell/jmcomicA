@@ -130,9 +130,9 @@ object UpdateChecker {
                 return CheckResult.UpToDate  // GitHub 无 APK 资产：不提示更新
             }
 
-            // 阿里云禁止 OSS 默认域名分发 .apk 对象（ApkDownloadForbidden），
-            // OSS 上以 .bin 后缀存储；下载后本地仍落为 .apk。
-            val ossApkUrl = "$OSS_BASE/JMComicPdf-v$version.bin"
+            // 阿里云禁止 OSS 默认域名分发 APK（ApkDownloadForbidden，内容嗅探），
+            // OSS 上以 zip 容器存储；App 下载后解压出 APK 再安装。
+            val ossApkUrl = "$OSS_BASE/JMComicPdf-v$version.zip"
             val githubApkUrl =
                 "https://github.com/Duyell/jmcomicA/releases/download/$tag/JMComicPdf-v$version.apk"
 

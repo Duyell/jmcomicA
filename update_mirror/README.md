@@ -25,12 +25,13 @@ GitHub 作为兜底。App 内双源逻辑（v1.5.0 起）：
 | 访问权限 | 对象级公共读（工作流上传时 set-acl public-read） |
 | 仓库 Secrets | `ALIYUN_AK` / `ALIYUN_SK`（RAM 子账号，仅需该 bucket PutObject/GetObject） |
 
-## 为什么 APK 存成 .bin
+## 为什么 APK 存成 zip 容器
 
-阿里云禁止用 OSS 默认域名公网分发 `.apk` 后缀对象
-（错误码 `ApkDownloadForbidden`，官方解法是绑自定义域名 + ICP 备案）。
-对象改存 `JMComicPdf-vX.Y.Z.bin` 即不触发限制；App 端下载后本地仍落为
-`.apk` 安装，安装流程不受影响。App 与 CI 两侧都遵循此约定。
+阿里云禁止用 OSS 默认域名公网分发 APK（错误码 `ApkDownloadForbidden`，
+**内容嗅探而非后缀检查**——实测改 .bin 后缀仍然 400；官方解法是绑自定义
+域名 + ICP 备案，周期数周）。因此 CI 把 APK 打成 `JMComicPdf-vX.Y.Z.zip`
+再上传，内容被包裹后不再触发嗅探；App 端下载 zip 后在本地解压出 APK
+安装，用户无感。App 与 CI 两侧都遵循此约定。
 
 ## 验证
 

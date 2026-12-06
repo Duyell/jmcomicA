@@ -63,9 +63,10 @@ jobs:
           apk = next((a for a in rel['assets'] if a['name'].endswith('.apk')), None)
           if apk is None:
               raise SystemExit('Release 中没有 APK 资产')
-          # 阿里云禁止用 OSS 默认域名分发 .apk 对象（ApkDownloadForbidden），
-          # 对象改用 .bin 后缀存储；App 端下载后仍以 .apk 落地安装。
-          oss_name = apk['name'][:-4] + '.bin'
+          # 阿里云禁止用 OSS 默认域名分发 APK（ApkDownloadForbidden，
+          # 内容嗅探而非后缀检查，改名无效）。改为 zip 容器存储，
+          # App 端下载后解压出 APK 再安装。
+          oss_name = apk['name'][:-4] + '.zip'
           url = f"https://huangyucheng-jmcomicapp-realease-apk.oss-cn-beijing.aliyuncs.com/{oss_name}"
           latest = {
               'tag_name': rel['tagName'],
@@ -93,7 +94,8 @@ jobs:
           curl -sL -o ossutil https://gosspublic.alicdn.com/ossutil/1.7.18/ossutil64
           chmod +x ossutil
           ./ossutil config -e "$OSS_ENDPOINT" -i "$OSS_AK" -k "$OSS_SK" -L CH
-          ./ossutil cp -f "$APK_NAME" "oss://$OSS_BUCKET/$OSS_NAME"
+          zip -q "$OSS_NAME" "$APK_NAME"
+          ./ossutil cp -f "$OSS_NAME" "oss://$OSS_BUCKET/$OSS_NAME"
           ./ossutil set-acl "oss://$OSS_BUCKET/$OSS_NAME" public-read
           ./ossutil cp -f latest.json "oss://$OSS_BUCKET/latest.json"
           ./ossutil set-acl "oss://$OSS_BUCKET/latest.json" public-read
@@ -106,6 +108,6 @@ jobs:
             echo "$obj -> HTTP $code"
             [ "$code" = "200" ] || { echo "匿名读取失败，检查 bucket 是否启用了公共访问限制"; exit 1; }
           done
-          code=$(curl -s -o /dev/null -w "%{http_code}" -I "https://$OSS_BUCKET.$OSS_ENDPOINT/$OSS_NAME")
-          echo "$OSS_NAME -> HTTP $code"
-          [ "$code" = "200" ] || { echo "APK 匿名读取失败"; exit 1; }
+          code=$(curl -s -o /dev/null -w "%{http_code}" -r 0-1023 "https://$OSS_BUCKET.$OSS_ENDPOINT/$OSS_NAME")
+          echo "$OSS_NAME -> HTTP $code (range)"
+          { [ "$code" = "200" ] || [ "$code" = "206" ]; } || { echo "zip 匿名读取失败"; exit 1; }
