@@ -76,6 +76,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** 批量删除：整部漫画（albumIds）+ 单章（pdfPaths），一次落盘。 */
+    fun batchDelete(groupIds: Set<String>, chapterPaths: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            historyManager.removeBatch(groupIds, chapterPaths)
+            refreshHistory()
+        }
+    }
+
     fun formatSize(bytes: Long): String = formatBytes(bytes)
 
     fun formatTime(timestamp: Long): String {

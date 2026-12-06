@@ -68,6 +68,24 @@ class DownloadHistoryManager(private val filesDir: File) {
         return removed
     }
 
+    /**
+     * Batch delete: whole comics (by albumId) + individual chapters (by pdfPath).
+     * Records are rewritten once; files/covers cleaned per scope.
+     */
+    fun removeBatch(groupIds: Set<String>, chapterPaths: Set<String>) {
+        val records = loadAll().toMutableList()
+        records.removeAll { it.albumId in groupIds || it.pdfPath in chapterPaths }
+        saveAll(records)
+        for (albumId in groupIds) {
+            val dir = File(pdfDir, albumId)
+            if (dir.isDirectory) dir.deleteRecursively()
+            deleteCover(albumId)
+        }
+        for (path in chapterPaths) {
+            try { File(path).delete() } catch (_: Exception) {}
+        }
+    }
+
     /** Delete an entire comic directory and all its records. */
     fun removeComic(albumId: String) {
         val dir = File(pdfDir, albumId)
