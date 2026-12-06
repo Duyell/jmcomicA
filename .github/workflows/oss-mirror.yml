@@ -45,14 +45,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${{ steps.taginfo.outputs.tag }}" --json tagName,body,assets > release.json
+          gh release view "${{ steps.taginfo.outputs.tag }}" -R "$GITHUB_REPOSITORY" --json tagName,body,assets > release.json
           cat release.json | head -c 400
 
       - name: 下载 Release 的 APK 资产
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "${{ steps.taginfo.outputs.tag }}" --pattern "*.apk" --clobber
+          gh release download "${{ steps.taginfo.outputs.tag }}" -R "$GITHUB_REPOSITORY" --pattern "*.apk" --clobber
           ls -la *.apk
 
       - name: 生成 latest.json（与 GitHub Release 响应同构）
