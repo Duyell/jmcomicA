@@ -36,6 +36,7 @@ fun UpdateAvailableDialog(
     hint: String,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenInBrowser: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val blocks = parseReleaseNotes(release.notes)
@@ -97,6 +98,16 @@ fun UpdateAvailableDialog(
                         color = scheme.error,
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+                if (onOpenInBrowser != null) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onOpenInBrowser) {
+                        Text(
+                            "无法下载？用浏览器打开 Release 页",
+                            color = scheme.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         },

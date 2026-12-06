@@ -227,6 +227,7 @@ private fun MainShell(
                         hint = updateState.message,
                         onDownload = { UpdateManager.downloadAndInstall() },
                         onDismiss = { UpdateManager.dismissPrompt() },
+                        onOpenInBrowser = { UpdateManager.openReleasePage() },
                     )
                 }
                 UpdateManager.Phase.Downloading -> DownloadingDialog(
