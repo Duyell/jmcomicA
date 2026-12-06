@@ -63,7 +63,10 @@ jobs:
           apk = next((a for a in rel['assets'] if a['name'].endswith('.apk')), None)
           if apk is None:
               raise SystemExit('Release 中没有 APK 资产')
-          url = f"https://huangyucheng-jmcomicapp-realease-apk.oss-cn-beijing.aliyuncs.com/{apk['name']}"
+          # 阿里云禁止用 OSS 默认域名分发 .apk 对象（ApkDownloadForbidden），
+          # 对象改用 .bin 后缀存储；App 端下载后仍以 .apk 落地安装。
+          oss_name = apk['name'][:-4] + '.bin'
+          url = f"https://huangyucheng-jmcomicapp-realease-apk.oss-cn-beijing.aliyuncs.com/{oss_name}"
           latest = {
               'tag_name': rel['tagName'],
               'body': rel.get('body') or '',
@@ -76,9 +79,11 @@ jobs:
           }
           json.dump(latest, open('latest.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
           open('apk_name.txt', 'w').write(apk['name'])
+          open('oss_name.txt', 'w').write(oss_name)
           print('generated latest.json ->', url)
           PY
           echo "APK_NAME=$(cat apk_name.txt)" >> "$GITHUB_ENV"
+          echo "OSS_NAME=$(cat oss_name.txt)" >> "$GITHUB_ENV"
 
       - name: 安装 ossutil 并上传（对象设为公共读）
         env:
@@ -88,11 +93,11 @@ jobs:
           curl -sL -o ossutil https://gosspublic.alicdn.com/ossutil/1.7.18/ossutil64
           chmod +x ossutil
           ./ossutil config -e "$OSS_ENDPOINT" -i "$OSS_AK" -k "$OSS_SK" -L CH
-          ./ossutil cp -f "$APK_NAME" "oss://$OSS_BUCKET/$APK_NAME"
-          ./ossutil set-acl "oss://$OSS_BUCKET/$APK_NAME" public-read
+          ./ossutil cp -f "$APK_NAME" "oss://$OSS_BUCKET/$OSS_NAME"
+          ./ossutil set-acl "oss://$OSS_BUCKET/$OSS_NAME" public-read
           ./ossutil cp -f latest.json "oss://$OSS_BUCKET/latest.json"
           ./ossutil set-acl "oss://$OSS_BUCKET/latest.json" public-read
-          echo "uploaded: $APK_NAME + latest.json"
+          echo "uploaded: $OSS_NAME + latest.json"
 
       - name: 校验匿名可读
         run: |
@@ -101,6 +106,6 @@ jobs:
             echo "$obj -> HTTP $code"
             [ "$code" = "200" ] || { echo "匿名读取失败，检查 bucket 是否启用了公共访问限制"; exit 1; }
           done
-          code=$(curl -s -o /dev/null -w "%{http_code}" -I "https://$OSS_BUCKET.$OSS_ENDPOINT/$APK_NAME")
-          echo "$APK_NAME -> HTTP $code"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -I "https://$OSS_BUCKET.$OSS_ENDPOINT/$OSS_NAME")
+          echo "$OSS_NAME -> HTTP $code"
           [ "$code" = "200" ] || { echo "APK 匿名读取失败"; exit 1; }
