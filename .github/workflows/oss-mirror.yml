@@ -1,0 +1,106 @@
+name: OSS 更新镜像发布
+
+# 每次发布 GitHub Release 后，自动把 APK + latest.json 镜像到 OSS（国内可达），
+# 供 App 内检查更新/下载使用（OSS 优先、GitHub 回退）。
+#
+# 依赖仓库 Secrets（Settings → Secrets and variables → Actions）：
+#   OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET
+#   （阿里云 RAM 子账号 AK，权限仅需目标 bucket 的 PutObject + GetObject）
+#
+# 历史 Release 补传：Actions 页 → Run workflow → 填 tag（如 v1.4.9）。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要镜像到 OSS 的 Release tag（如 v1.4.9）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  OSS_BUCKET: huangyucheng-jmcomicapp-realease-apk
+  OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
+
+jobs:
+  mirror-to-oss:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 确定 tag
+        id: taginfo
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "mirroring tag: ${TAG}"
+
+      - name: 拉取 Release 元数据
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ steps.taginfo.outputs.tag }}" --json tagName,body,assets > release.json
+          cat release.json | head -c 400
+
+      - name: 下载 Release 的 APK 资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ steps.taginfo.outputs.tag }}" --pattern "*.apk" --clobber
+          ls -la *.apk
+
+      - name: 生成 latest.json（与 GitHub Release 响应同构）
+        run: |
+          python3 - <<'PY'
+          import json
+          rel = json.load(open('release.json', encoding='utf-8'))
+          apk = next((a for a in rel['assets'] if a['name'].endswith('.apk')), None)
+          if apk is None:
+              raise SystemExit('Release 中没有 APK 资产')
+          url = f"https://huangyucheng-jmcomicapp-realease-apk.oss-cn-beijing.aliyuncs.com/{apk['name']}"
+          latest = {
+              'tag_name': rel['tagName'],
+              'body': rel.get('body') or '',
+              'prerelease': False,
+              'draft': False,
+              'assets': [{
+                  'name': apk['name'],
+                  'browser_download_url': url,
+              }],
+          }
+          json.dump(latest, open('latest.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          open('apk_name.txt', 'w').write(apk['name'])
+          print('generated latest.json ->', url)
+          PY
+          echo "APK_NAME=$(cat apk_name.txt)" >> "$GITHUB_ENV"
+
+      - name: 安装 ossutil 并上传（对象设为公共读）
+        env:
+          OSS_AK: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_SK: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          curl -sL -o ossutil https://gosspublic.alicdn.com/ossutil/1.7.18/ossutil64
+          chmod +x ossutil
+          ./ossutil config -e "$OSS_ENDPOINT" -i "$OSS_AK" -k "$OSS_SK" -L CH
+          ./ossutil cp -f "$APK_NAME" "oss://$OSS_BUCKET/$APK_NAME"
+          ./ossutil set-acl "oss://$OSS_BUCKET/$APK_NAME" public-read
+          ./ossutil cp -f latest.json "oss://$OSS_BUCKET/latest.json"
+          ./ossutil set-acl "oss://$OSS_BUCKET/latest.json" public-read
+          echo "uploaded: $APK_NAME + latest.json"
+
+      - name: 校验匿名可读
+        run: |
+          for obj in "latest.json"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "https://$OSS_BUCKET.$OSS_ENDPOINT/$obj")
+            echo "$obj -> HTTP $code"
+            [ "$code" = "200" ] || { echo "匿名读取失败，检查 bucket 是否启用了公共访问限制"; exit 1; }
+          done
+          code=$(curl -s -o /dev/null -w "%{http_code}" -I "https://$OSS_BUCKET.$OSS_ENDPOINT/$APK_NAME")
+          echo "$APK_NAME -> HTTP $code"
+          [ "$code" = "200" ] || { echo "APK 匿名读取失败"; exit 1; }
